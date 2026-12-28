@@ -1,0 +1,14 @@
+[commands]
+lint = "uv run ruff check ."
+lint_fix = "uv run ruff check --fix ."
+test = "uv run pytest"
+
+# Pull request description language ("en" or "ru").
+[pr]
+# lang = "en"
+
+# Skip pipeline stages permanently for this repo.
+# Stages: rebase, lint, test, review, push, pr
+# One-off skip via CLI: pitstop run --skip rebase,review
+[pipeline]
+# skip = ["rebase", "review"]
