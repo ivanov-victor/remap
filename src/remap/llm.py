@@ -146,9 +146,13 @@ class CodexCLIRunner:
 
     def __init__(self, model: str | None = None) -> None:
         self.model = model
-        self._bin = shutil.which("codex")
-        if not self._bin:
+        found = shutil.which("codex")
+        if not found:
             raise LLMError("`codex` CLI not found on PATH.")
+        try:
+            self._bin = str(Path(found).resolve())
+        except OSError:
+            self._bin = found
 
     def _invoke(self, prompt: str, timeout: int) -> str:
         with tempfile.TemporaryDirectory(prefix="remap-codex-") as tmpdir:
