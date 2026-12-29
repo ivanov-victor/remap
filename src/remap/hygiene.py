@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from remap.models import DistilledSession, L0Report, RuleItem
-from remap.repo import estimate_tokens
+from remap.repo import check_safe_agents_md, estimate_tokens
 from remap.rules import parse_agents_md, parse_skills
 
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
@@ -71,6 +71,7 @@ def run_l0_hygiene(
 ) -> L0Report:
     resolved_root = repo_root.resolve()
     agents_md = resolved_root / "AGENTS.md"
+    check_safe_agents_md(agents_md)
     agents_exists = agents_md.is_file()
     agents_text = agents_md.read_text(encoding="utf-8", errors="replace") if agents_exists else ""
     rules = parse_agents_md(agents_md)

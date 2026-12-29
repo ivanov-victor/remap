@@ -19,14 +19,14 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     # Bearer headers
     re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}"),
-    # Env/config assignments with secret-looking keys
+    # Env/config/JSON assignments with secret-looking keys
     re.compile(
-        r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*)\s*([=:])\s*['\"]?([^\s'\",;]{8,})['\"]?"
+        r"""(?i)(['"]?)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*)\1(\s*[=:]\s*)(['"]?)([^\s'",;}\]]{8,})\4"""
     ),
 )
 
 _HIGH_ENTROPY_KV = re.compile(
-    r"""(?i)\b([a-z0-9_]+)\s*([=:])\s*['"]?([A-Za-z0-9+/=_-]{32,})['"]?"""
+    r"""(?i)(['"]?)\b([a-z0-9_]+)\1(\s*[=:]\s*)(['"]?)([A-Za-z0-9+/=_-]{32,})\4"""
 )
 _UNCLOSED_PEM_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*")
 
@@ -49,12 +49,18 @@ def redact_secrets(text: str) -> str:
     for pat in _SECRET_PATTERNS[1:7]:
         out = pat.sub("[REDACTED]", out)
     out = _SECRET_PATTERNS[7].sub(r"\1 [REDACTED]", out)
-    out = _SECRET_PATTERNS[8].sub(r"\1\2[REDACTED]", out)
+    out = _SECRET_PATTERNS[8].sub(r"\1\2\1\3\4[REDACTED]\4", out)
 
     def _entropy_repl(match: re.Match[str]) -> str:
-        val = match.group(3)
+        kq, key, sep, vq, val = (
+            match.group(1),
+            match.group(2),
+            match.group(3),
+            match.group(4),
+            match.group(5),
+        )
         if _shannon_entropy(val) >= 4.2 and not val.startswith(("/", "http")):
-            return f"{match.group(1)}{match.group(2)}[REDACTED]"
+            return f"{kq}{key}{kq}{sep}{vq}[REDACTED]{vq}"
         return match.group(0)
 
     return _HIGH_ENTROPY_KV.sub(_entropy_repl, out)

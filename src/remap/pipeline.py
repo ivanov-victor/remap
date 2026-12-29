@@ -23,6 +23,7 @@ from remap.models import (
     SkillItem,
 )
 from remap.repo import (
+    check_safe_agents_md,
     estimate_tokens,
     is_valid_skill_name,
     normalize_ws,
@@ -316,9 +317,7 @@ def apply_mechanical_gates(
                     continue
             elif edit.remove_reason == "harm":
                 harm_sids = harm_sessions_by_rule.get(matched_rule.rule_id, set())
-                if len(harm_sids) < min_evidence:
-                    continue
-                if len(distinct_sessions) < min_evidence:
+                if len(distinct_sessions & harm_sids) < min_evidence:
                     continue
             else:
                 # Non-compliance or missing reason never justifies deletion
@@ -326,9 +325,13 @@ def apply_mechanical_gates(
             edit.target_file = "AGENTS.md"
 
         elif edit.action == "rewrite_rule":
-            if not edit.old_text or not edit.new_text:
+            if not edit.old_text or not edit.new_text or not edit.new_text.strip():
                 continue
             if agents_md_text.count(edit.old_text) != 1:
+                continue
+            norm_old = normalize_ws(edit.old_text)
+            matched_rules = [r for r in rules if normalize_ws(r.text) == norm_old]
+            if len(matched_rules) != 1:
                 continue
             if len(distinct_sessions) < min_evidence:
                 continue
@@ -514,6 +517,7 @@ def run_full_analysis(
     store.upsert_sessions(sessions)
 
     agents_md_path = resolved_root / "AGENTS.md"
+    check_safe_agents_md(agents_md_path)
     if agents_md_path.is_file():
         agents_raw = agents_md_path.read_bytes()
         base_sha256 = hashlib.sha256(agents_raw).hexdigest()

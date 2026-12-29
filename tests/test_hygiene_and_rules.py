@@ -57,3 +57,24 @@ def test_rules_and_skills_parsing(tmp_path: Path) -> None:
     assert "src/app.py" not in report.broken_paths
     assert len(report.duplicate_rules) == 1
     assert report.top_tool_errors == [("Bash: pytest not found", 2)]
+
+
+def test_symlinked_agents_md_and_missing_repo_path_raise_errors(tmp_path: Path) -> None:
+    import pytest
+
+    from remap.repo import UnsafeRepoPathError, resolve_repo_root
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    agents = repo / "AGENTS.md"
+    agents.symlink_to(outside)
+
+    with pytest.raises(UnsafeRepoPathError, match="symbolic link"):
+        parse_agents_md(agents)
+    with pytest.raises(UnsafeRepoPathError, match="symbolic link"):
+        run_l0_hygiene(repo, [])
+
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        resolve_repo_root(repo / "nonexistent-typo")

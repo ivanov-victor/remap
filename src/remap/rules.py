@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from remap.models import RuleItem, SkillItem
-from remap.repo import estimate_tokens, normalize_ws
+from remap.repo import check_safe_agents_md, estimate_tokens, normalize_ws
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(.*)$")
@@ -18,6 +18,7 @@ def _make_rule_id(text: str) -> str:
 
 
 def parse_agents_md(path: Path) -> list[RuleItem]:
+    check_safe_agents_md(path)
     if not path.is_file():
         return []
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()

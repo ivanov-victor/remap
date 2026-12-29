@@ -95,3 +95,33 @@ def test_agy_alias_works_in_harnesses(tmp_path: Path) -> None:
     sessions, _ = discover_sessions(repo, harnesses=("agy",), antigravity_dir=brain_dir)
     assert len(sessions) == 1
     assert sessions[0].id == "antigravity:conv-alias"
+
+
+def test_codex_adapter_deduplicates_event_msg_before_response_item(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path / "repo")
+    codex_dir = tmp_path / "codex"
+    day_dir = codex_dir / "sessions" / "2026" / "12" / "29"
+    day_dir.mkdir(parents=True)
+
+    lines = [
+        {"type": "session_meta", "payload": {"id": "x-dup", "cwd": str(repo)}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "Only one question"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Only one question"}]}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "message": "One answer"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "One answer"}]}},
+    ]
+    (day_dir / "rollout-2026-12-29-dup.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines), encoding="utf-8"
+    )
+
+    # With default min_user_turns=2 this single-question session must be filtered out
+    sessions_strict, _ = discover_sessions(repo, harnesses=("codex",), codex_dir=codex_dir)
+    assert sessions_strict == []
+
+    # With min_user_turns=1 verify exactly 1 user turn and 1 assistant turn remain
+    sessions_one, _ = discover_sessions(repo, harnesses=("codex",), codex_dir=codex_dir, min_user_turns=1)
+    assert len(sessions_one) == 1
+    assert [(t.role, t.text) for t in sessions_one[0].turns] == [
+        ("user", "Only one question"),
+        ("assistant", "One answer"),
+    ]

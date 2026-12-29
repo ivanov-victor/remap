@@ -92,7 +92,8 @@ def _parse_codex_file(path: Path) -> tuple[DiscoveredSession | None, int, bool]:
                 if text and role in ("user", "assistant"):
                     if SELF_SENTINEL in text:
                         is_self = True
-                    turns.append(RawTurn(role=role, text=text))
+                    if not (turns and turns[-1].role == role and turns[-1].text == text):
+                        turns.append(RawTurn(role=role, text=text))
             elif ptype in ("function_call", "custom_tool_call"):
                 cid = str(payload.get("call_id", ""))
                 name = str(payload.get("name", "tool"))

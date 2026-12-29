@@ -171,6 +171,8 @@ def apply_decisions(
             agents_touched = True
         elif edit.action == "rewrite_rule":
             old = edit.old_text or ""
+            if not (edit.new_text or "").strip():
+                raise StaleFileError(f"Edit {edit.id}: rewrite_rule new_text cannot be empty or whitespace.")
             if not old or agents_new.count(old) != 1:
                 raise StaleFileError(f"Edit {edit.id}: old_text no longer uniquely matches AGENTS.md.")
             agents_new = agents_new.replace(old, edit.new_text or "", 1)
@@ -252,8 +254,8 @@ def apply_decisions(
         for sp, (content, is_new) in skill_writes.items():
             if is_new:
                 sp.parent.mkdir(parents=True, exist_ok=True)
-                sp.write_text(content, encoding="utf-8")
                 created_paths.append(sp)
+                sp.write_text(content, encoding="utf-8")
                 result.created_files.append(str(sp.relative_to(repo_root)))
             else:
                 modified_originals.append((sp, sp.read_text(encoding="utf-8", errors="replace")))

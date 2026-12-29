@@ -6,8 +6,23 @@ import subprocess
 from pathlib import Path
 
 
+class UnsafeRepoPathError(ValueError):
+    """Raised when a repository path or instruction file violates safety checks."""
+
+
+def check_safe_agents_md(agents_md: Path) -> None:
+    if agents_md.is_symlink():
+        raise UnsafeRepoPathError(
+            f"Refusing to read {agents_md}: AGENTS.md is a symbolic link (symlink). "
+            "Replace it with a regular file inside the repository to prevent leaking external files."
+        )
+
+
 def resolve_repo_root(path: Path) -> Path:
-    target = path.expanduser().resolve()
+    raw = path.expanduser()
+    if not raw.exists():
+        raise FileNotFoundError(f"Repository path does not exist: {path}")
+    target = raw.resolve()
     cwd = target if target.is_dir() else target.parent
     try:
         res = subprocess.run(

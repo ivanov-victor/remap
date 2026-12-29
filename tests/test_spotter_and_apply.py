@@ -388,3 +388,62 @@ def test_dry_run_simulates_conflicts_and_lists_planned_files(tmp_path: Path) -> 
     with pytest.raises(StaleFileError, match="already exists"):
         apply_decisions(proposal, decisions, store, dry_run=True)
     store.close()
+
+
+def test_apply_decisions_rejects_whitespace_rewrite_rule(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    agents = repo / "AGENTS.md"
+    agents.write_text("# AGENTS.md\n\n## Rules\n- Keep rule.\n", encoding="utf-8")
+    store = StateStore(tmp_path / "state.db")
+
+    edit = ProposedEdit(
+        id="e1",
+        action="rewrite_rule",
+        target_file="AGENTS.md",
+        title="Blank rewrite",
+        rationale="Bypass",
+        old_text="- Keep rule.",
+        new_text="   ",
+        fingerprint="fp-rw",
+    )
+    proposal = _make_proposal(repo).model_copy(update={"edits": [edit]})
+    with pytest.raises(StaleFileError, match="empty or whitespace"):
+        apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    assert "- Keep rule." in agents.read_text(encoding="utf-8")
+    store.close()
+
+
+def test_rollback_removes_partially_created_skill_file_on_write_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = StateStore(tmp_path / "state.db")
+    target = repo / ".agents" / "skills" / "partial" / "SKILL.md"
+    edit = ProposedEdit(
+        id="e1",
+        action="create_skill",
+        target_file=".agents/skills/partial/SKILL.md",
+        title="Partial skill",
+        rationale="Test rollback",
+        skill_name="partial",
+        skill_description="Desc",
+        skill_body="Body",
+        fingerprint="fp-part",
+    )
+    proposal = _make_proposal(repo).model_copy(update={"edits": [edit]})
+
+    orig_write_text = Path.write_text
+
+    def failing_write_text(self: Path, data: str, *args: object, **kwargs: object) -> int:
+        if self == target:
+            orig_write_text(self, "partial", encoding="utf-8")
+            raise OSError("simulated disk full")
+        return orig_write_text(self, data, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", failing_write_text)
+    with pytest.raises(OSError, match="simulated disk full"):
+        apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    assert not target.exists()
+    store.close()

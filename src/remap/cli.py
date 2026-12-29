@@ -15,7 +15,7 @@ from remap.hygiene import run_l0_hygiene
 from remap.llm import LLMError, resolve_runner
 from remap.models import L0Report
 from remap.pipeline import run_full_analysis
-from remap.repo import resolve_repo_root
+from remap.repo import UnsafeRepoPathError, resolve_repo_root
 from remap.spotter_ui import render_review_html, run_spotter_review
 from remap.store import StateStore
 
@@ -31,6 +31,14 @@ _REPO_ARG = typer.Argument(Path("."), help="Path to target git repository.")
 def _parse_harnesses(harnesses: str) -> tuple[str, ...]:
     items = tuple(h.strip().lower() for h in harnesses.split(",") if h.strip())
     return items or ("codex", "antigravity")
+
+
+def _resolve_repo_or_exit(repo: Path) -> Path:
+    try:
+        return resolve_repo_root(repo)
+    except (FileNotFoundError, UnsafeRepoPathError) as exc:
+        console.print(f"[red]error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
 
 
 def _print_l0(report: L0Report) -> None:
@@ -76,7 +84,7 @@ def scan(
     include_non_interactive: bool = typer.Option(False, "--include-non-interactive"),
 ) -> None:
     """List discovered Codex CLI and Antigravity CLI sessions for a repository."""
-    repo_root = resolve_repo_root(repo)
+    repo_root = _resolve_repo_or_exit(repo)
     sessions, warnings = discover_sessions(
         repo_root,
         harnesses=_parse_harnesses(harnesses),
@@ -111,12 +119,16 @@ def stats(
     harnesses: str = typer.Option("codex,antigravity", "--harnesses"),
 ) -> None:
     """Run L0 static hygiene report (0 LLM tokens)."""
-    repo_root = resolve_repo_root(repo)
+    repo_root = _resolve_repo_or_exit(repo)
     sessions, warnings = discover_sessions(repo_root, harnesses=_parse_harnesses(harnesses), since_days=since_days)
     for w in warnings:
         console.print(f"[yellow]warn:[/yellow] {w}")
     distilled = [distill_session(s) for s in sessions]
-    report = run_l0_hygiene(repo_root, distilled, budget_tokens=budget)
+    try:
+        report = run_l0_hygiene(repo_root, distilled, budget_tokens=budget)
+    except UnsafeRepoPathError as exc:
+        console.print(f"[red]error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
     _print_l0(report)
 
 
@@ -136,7 +148,7 @@ def analyze(
     harnesses: str = typer.Option("codex,antigravity", "--harnesses"),
 ) -> None:
     """Run L0 + L1 + L2 analysis and generate a Spotter review HTML."""
-    repo_root = resolve_repo_root(repo)
+    repo_root = _resolve_repo_or_exit(repo)
     sessions, warnings = discover_sessions(repo_root, harnesses=_parse_harnesses(harnesses), since_days=since_days)
     for w in warnings:
         console.print(f"[yellow]warn:[/yellow] {w}")
@@ -166,7 +178,7 @@ def analyze(
                 min_evidence=min_evidence,
                 dead_threshold=dead_threshold,
             )
-        except LLMError as exc:
+        except (LLMError, UnsafeRepoPathError) as exc:
             console.print(f"[red]error:[/red] {exc}")
             raise typer.Exit(code=1) from exc
 
@@ -187,7 +199,7 @@ def review(
     no_open: bool = typer.Option(False, "--no-open", help="Only render the HTML path without launching Spotter."),
 ) -> None:
     """Open the latest unapplied proposal in Spotter and apply approved edits."""
-    repo_root = resolve_repo_root(repo)
+    repo_root = _resolve_repo_or_exit(repo)
     with StateStore() as store:
         proposal = store.get_latest_proposal(str(repo_root))
         if proposal is None:
@@ -271,7 +283,7 @@ def status(
     repo: Path = _REPO_ARG,
 ) -> None:
     """Show SQLite cache and run status for a repository."""
-    repo_root = resolve_repo_root(repo)
+    repo_root = _resolve_repo_or_exit(repo)
     with StateStore() as store:
         info = store.get_repo_status(str(repo_root))
         console.print(f"[bold]DB:[/bold] {store.db_path}")

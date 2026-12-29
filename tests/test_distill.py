@@ -79,3 +79,15 @@ def test_redact_truncated_and_unclosed_pem_private_key() -> None:
     assert len(d.tool_errors) == 1
     assert "MIIEvQIBADAN" not in d.tool_errors[0]
     assert "[REDACTED_PRIVATE_KEY]" in d.tool_errors[0]
+
+
+def test_redact_json_secrets_and_high_entropy() -> None:
+    high_entropy = "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+    sample = f'{{"password": "mysecret123", "api_key": "abcdefgh1234", "custom": "{high_entropy}"}}'
+    redacted = redact_secrets(sample)
+    assert "mysecret123" not in redacted
+    assert "abcdefgh1234" not in redacted
+    assert high_entropy not in redacted
+    assert '"password": "[REDACTED]"' in redacted
+    assert '"api_key": "[REDACTED]"' in redacted
+    assert '"custom": "[REDACTED]"' in redacted

@@ -497,3 +497,111 @@ def test_l2_respects_small_max_batch_tokens_and_utf8_trim_cyrillic(tmp_path: Pat
     trimmed = _trim_trace_to_tokens(cyrillic, max_tokens=500)
     assert "middle trimmed" in trimmed
     assert estimate_tokens(trimmed) <= 500
+
+
+def test_gates_block_whitespace_or_compound_rewrite_rule() -> None:
+    agents_text = "# AGENTS.md\n\n## Rules\n- First live rule.\n- Second live rule.\n"
+    rules = [
+        parse_agents_md_text_item(agents_text, 0),
+        parse_agents_md_text_item(agents_text, 1),
+    ]
+    traces = {
+        "c:1": "USER: always run uv run pytest for tests",
+        "c:2": "USER: please stick to uv run pytest command",
+    }
+    ev = [
+        EvidenceQuote(session_id="c:1", quote="always run uv run pytest"),
+        EvidenceQuote(session_id="c:2", quote="stick to uv run pytest command"),
+    ]
+    raw_edits = [
+        ProposedEdit(
+            id="e1",
+            action="rewrite_rule",
+            target_file="AGENTS.md",
+            title="Blank rewrite",
+            rationale="Bypass delete",
+            old_text="- First live rule.",
+            new_text="   ",
+            evidence=ev,
+        ),
+        ProposedEdit(
+            id="e2",
+            action="rewrite_rule",
+            target_file="AGENTS.md",
+            title="Compound rewrite",
+            rationale="Bypass multi delete",
+            old_text="- First live rule.\n- Second live rule.",
+            new_text="- Replaced.",
+            evidence=ev,
+        ),
+        ProposedEdit(
+            id="e3",
+            action="rewrite_rule",
+            target_file="AGENTS.md",
+            title="Valid single rewrite",
+            rationale="Clarify",
+            old_text="- First live rule.",
+            new_text="- First live rule (clarified).",
+            evidence=ev,
+        ),
+    ]
+    passed = apply_mechanical_gates(raw_edits, agents_text, rules, traces, {}, [], {}, min_evidence=2)
+    assert [e.title for e in passed] == ["Valid single rewrite"]
+
+
+def test_run_full_analysis_blocks_symlinked_agents_md(tmp_path: Path) -> None:
+    import pytest
+
+    from remap.repo import UnsafeRepoPathError
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    secret_file = tmp_path / "external_secret.txt"
+    secret_file.write_text("TOP SECRET CONTENT", encoding="utf-8")
+    (repo / "AGENTS.md").symlink_to(secret_file)
+
+    s1 = _mk_session("agy:1", 50).model_copy(update={"repo_root": str(repo)})
+    store = StateStore(tmp_path / "state.db")
+    runner = FakeRunner(lambda p, sc: {"gaps": []})
+    with pytest.raises(UnsafeRepoPathError, match="symbolic link"):
+        run_full_analysis(repo, [s1], store, runner)
+    assert runner.calls == []
+    store.close()
+
+
+def test_harm_remove_requires_intersection_with_evidence_sessions() -> None:
+    agents_text = "# AGENTS.md\n\n## Rules\n- Harmful rule here.\n"
+    rules = [parse_agents_md_text_item(agents_text, 0)]
+    traces = {
+        "c:1": "USER: rule caused failure one here",
+        "c:2": "USER: rule caused failure two here",
+        "c:3": "USER: unrelated session three text",
+        "c:4": "USER: unrelated session four text",
+    }
+    l2_stats = {rules[0].rule_id: {"harm": {"c:1", "c:2"}}}
+
+    unrelated_edit = ProposedEdit(
+        id="e1",
+        action="remove_rule",
+        target_file="AGENTS.md",
+        title="Drop with unrelated quotes",
+        rationale="Harm",
+        old_text="- Harmful rule here.",
+        remove_reason="harm",
+        evidence=[
+            EvidenceQuote(session_id="c:3", quote="unrelated session three text"),
+            EvidenceQuote(session_id="c:4", quote="unrelated session four text"),
+        ],
+    )
+    assert apply_mechanical_gates([unrelated_edit], agents_text, rules, traces, l2_stats, [], {}, min_evidence=2) == []
+
+    matching_edit = unrelated_edit.model_copy(
+        update={
+            "evidence": [
+                EvidenceQuote(session_id="c:1", quote="rule caused failure one here"),
+                EvidenceQuote(session_id="c:2", quote="rule caused failure two here"),
+            ]
+        }
+    )
+    passed = apply_mechanical_gates([matching_edit], agents_text, rules, traces, l2_stats, [], {}, min_evidence=2)
+    assert len(passed) == 1
