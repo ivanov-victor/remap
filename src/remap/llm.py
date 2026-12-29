@@ -146,14 +146,25 @@ class CodexCLIRunner:
 
     def __init__(self, model: str | None = None) -> None:
         self.model = model
-        self._bin = shutil.which("codex")
-        if not self._bin:
+        found = shutil.which("codex")
+        if not found:
             raise LLMError("`codex` CLI not found on PATH.")
+        self._bin = found
+
+    def _executable(self) -> str:
+        raw = Path(self._bin)
+        try:
+            resolved = raw.resolve()
+        except OSError:
+            return self._bin
+        if resolved.name == raw.name:
+            return str(resolved)
+        return self._bin
 
     def _invoke(self, prompt: str, timeout: int) -> str:
         with tempfile.TemporaryDirectory(prefix="remap-codex-") as tmpdir:
             out_path = Path(tmpdir) / "last_msg.txt"
-            cmd = [self._bin, "exec", "--skip-git-repo-check", "-o", str(out_path)]
+            cmd = [self._executable(), "exec", "--skip-git-repo-check", "-o", str(out_path)]
             if self.model:
                 cmd.extend(["-m", self.model])
             cmd.append("-")
