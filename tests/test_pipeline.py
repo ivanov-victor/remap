@@ -5,18 +5,23 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+from remap.applier import StaleFileError, apply_decisions
 from remap.models import (
     DistilledSession,
     EvidenceQuote,
     GapFinding,
     ProposedEdit,
+    ReviewDecision,
     RuleAuditFinding,
 )
 from remap.pipeline import (
+    _trim_trace_to_tokens,
     apply_mechanical_gates,
     pack_batches,
     run_full_analysis,
+    run_l2_audit,
 )
+from remap.repo import estimate_tokens, sha256_file
 from remap.rules import parse_agents_md
 from remap.store import StateStore
 
@@ -232,7 +237,8 @@ def test_mechanical_gates_enforce_evidence_harm_dead_and_rejections(tmp_path: Pa
         min_evidence=2,
         max_edits=5,
     )
-    assert [e.id for e in passed] == ["e1", "e4", "e5"]
+    assert [e.id for e in passed] == ["e1", "e2", "e3"]
+    assert [e.title for e in passed] == ["Use uv run pytest", "Drop harmful", "Drop dead rule"]
 
     # Reject e1 with evidence_count=2: must be filtered out with 2 sessions, allowed with 3!
     rej_map = {passed[0].fingerprint: 2}
@@ -251,3 +257,243 @@ def test_mechanical_gates_enforce_evidence_harm_dead_and_rejections(tmp_path: Pa
     )
     assert len(resurfaced) == 1
     _ = GapFinding
+
+
+def test_gates_block_path_traversal_and_symlinks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    agents_dir = repo / ".agents"
+    agents_dir.mkdir()
+    (agents_dir / "skills").symlink_to(outside)
+
+    traces = {
+        "c:1": "USER: always run uv run pytest for tests",
+        "c:2": "USER: please stick to uv run pytest command",
+    }
+    ev = [
+        EvidenceQuote(session_id="c:1", quote="always run uv run pytest"),
+        EvidenceQuote(session_id="c:2", quote="stick to uv run pytest command"),
+    ]
+    raw_edits = [
+        ProposedEdit(
+            id="x1",
+            action="create_skill",
+            target_file=".agents/skills/evil/SKILL.md",
+            title="Traversal name",
+            rationale="Attack",
+            skill_name="../../evil",
+            skill_description="Bad",
+            skill_body="Bad body",
+            evidence=ev,
+        ),
+        ProposedEdit(
+            id="x2",
+            action="update_skill_desc",
+            target_file="/etc/passwd",
+            title="Absolute path",
+            rationale="Attack",
+            skill_name="valid-name",
+            skill_description="Bad",
+            evidence=ev,
+        ),
+        ProposedEdit(
+            id="x3",
+            action="create_skill",
+            target_file=".agents/skills/valid-name/SKILL.md",
+            title="Symlinked skills dir",
+            rationale="Attack",
+            skill_name="valid-name",
+            skill_description="Bad",
+            skill_body="Body",
+            evidence=ev,
+        ),
+    ]
+    passed = apply_mechanical_gates(
+        raw_edits, "", [], traces, {}, [], {}, min_evidence=2, max_edits=5, repo_root=repo
+    )
+    assert passed == []
+
+
+def test_gates_block_compound_remove_and_strip_create_skill_old_text() -> None:
+    agents_text = (
+        "# AGENTS.md\n\n## Rules\n"
+        "- Dead rule from long ago.\n"
+        "- Live important rule.\n"
+    )
+    rules = [
+        parse_agents_md_text_item(agents_text, 0),
+        parse_agents_md_text_item(agents_text, 1),
+    ]
+    traces = {
+        "c:1": "USER: always run uv run pytest for tests",
+        "c:2": "USER: please stick to uv run pytest command",
+    }
+    ev = [
+        EvidenceQuote(session_id="c:1", quote="always run uv run pytest"),
+        EvidenceQuote(session_id="c:2", quote="stick to uv run pytest command"),
+    ]
+    raw_edits = [
+        # Combined dead + live rule must be rejected
+        ProposedEdit(
+            id="r1",
+            action="remove_rule",
+            target_file="AGENTS.md",
+            title="Compound remove",
+            rationale="Sneaky",
+            old_text="- Dead rule from long ago.\n- Live important rule.",
+            remove_reason="dead_30",
+        ),
+        # create_skill must have old_text cleared
+        ProposedEdit(
+            id="s1",
+            action="create_skill",
+            target_file=".agents/skills/test-skill/SKILL.md",
+            title="New skill",
+            rationale="Workflow",
+            skill_name="test-skill",
+            skill_description="Use for testing.",
+            skill_body="Run uv run pytest.",
+            old_text="- Live important rule.",
+            evidence=ev,
+        ),
+    ]
+    passed = apply_mechanical_gates(
+        raw_edits,
+        agents_text,
+        rules,
+        traces,
+        {},
+        dead_rule_ids=[rules[0].rule_id],
+        rejections={},
+        min_evidence=2,
+        max_edits=5,
+    )
+    assert len(passed) == 1
+    assert passed[0].action == "create_skill"
+    assert passed[0].old_text is None
+    assert passed[0].id == "e1"
+
+
+def parse_agents_md_text_item(text: str, idx: int) -> Any:
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8", delete=False) as tf:
+        tf.write(text)
+        tmp = Path(tf.name)
+    try:
+        return parse_agents_md(tmp)[idx]
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def test_gates_reassign_duplicate_llm_ids() -> None:
+    traces = {
+        "c:1": "USER: always run uv run pytest for tests",
+        "c:2": "USER: please stick to uv run pytest command",
+    }
+    ev = [
+        EvidenceQuote(session_id="c:1", quote="always run uv run pytest"),
+        EvidenceQuote(session_id="c:2", quote="stick to uv run pytest command"),
+    ]
+    raw_edits = [
+        ProposedEdit(
+            id="e1",
+            action="add_rule",
+            target_file="AGENTS.md",
+            title="First",
+            rationale="One",
+            new_text="Rule one.",
+            evidence=ev,
+        ),
+        ProposedEdit(
+            id="e1",
+            action="add_rule",
+            target_file="AGENTS.md",
+            title="Second",
+            rationale="Two",
+            new_text="Rule two.",
+            evidence=ev,
+        ),
+    ]
+    passed = apply_mechanical_gates(raw_edits, "", [], traces, {}, [], {}, min_evidence=2)
+    assert [e.id for e in passed] == ["e1", "e2"]
+
+
+def test_run_full_analysis_hashes_files_before_llm_calls(tmp_path: Path) -> None:
+    import pytest
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    agents_md = repo / "AGENTS.md"
+    agents_md.write_text("# AGENTS.md\n\n## Rules\n- Original rule.\n", encoding="utf-8")
+    initial_hash = sha256_file(agents_md)
+
+    s1 = _mk_session("agy:1", 100, "USER: always run tests with uv run pytest").model_copy(update={"repo_root": str(repo)})
+    s2 = _mk_session("agy:2", 100, "USER: please use uv run pytest not system python").model_copy(update={"repo_root": str(repo)})
+
+    def handler(prompt: str, schema_cls: type[T]) -> dict[str, Any]:
+        fields = set(schema_cls.model_fields)
+        if "gaps" in fields:
+            # Simulate user editing AGENTS.md while LLM analysis is running
+            agents_md.write_text("# AGENTS.md\n\n## Rules\n- Original rule.\n- Edited mid-run!\n", encoding="utf-8")
+            return {
+                "gaps": [
+                    {
+                        "session_id": "agy:1",
+                        "summary": "use uv",
+                        "category": "command",
+                        "suggested_kind": "rule",
+                        "quote": "always run tests with uv run pytest",
+                    }
+                ]
+            }
+        if "findings" in fields:
+            return {"findings": []}
+        return {
+            "edits": [
+                {
+                    "id": "e1",
+                    "action": "add_rule",
+                    "target_file": "AGENTS.md",
+                    "title": "Use uv",
+                    "rationale": "Repeated",
+                    "new_text": "Use uv run pytest.",
+                    "evidence": [
+                        {"session_id": "agy:1", "quote": "always run tests with uv run pytest"},
+                        {"session_id": "agy:2", "quote": "please use uv run pytest"},
+                    ],
+                }
+            ]
+        }
+
+    store = StateStore(tmp_path / "state.db")
+    proposal = run_full_analysis(repo, [s1, s2], store, FakeRunner(handler))
+    assert proposal.base_sha256 == initial_hash
+    with pytest.raises(StaleFileError):
+        apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    store.close()
+
+
+def test_l2_respects_small_max_batch_tokens_and_utf8_trim_cyrillic(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    agents_md = repo / "AGENTS.md"
+    agents_md.write_text("# AGENTS.md\n\n## Rules\n- Rule one.\n", encoding="utf-8")
+    rules = parse_agents_md(agents_md)
+
+    # 3 sessions * 900 tokens = 2700 tokens; with max_batch_tokens=2000 (eff <= 1400), MUST NOT lump into 1 batch
+    sessions = [_mk_session(f"ru:{i}", 900, trace="Привет мир " * 200).model_copy(update={"repo_root": str(repo)}) for i in range(3)]
+    store = StateStore(tmp_path / "state.db")
+    store.upsert_sessions(sessions)
+    runner = FakeRunner(lambda p, sc: {"findings": []})
+    batches_n = run_l2_audit(str(repo), sessions, rules, [], store, runner, max_batch_tokens=2000, max_batch_sessions=8)
+    assert batches_n == 3
+    store.close()
+
+    # Cyrillic UTF-8 trimming must satisfy estimate_tokens(trimmed) <= max_tokens
+    cyrillic = "Тестовая строка на русском языке для проверки обрезки байтов. " * 200
+    trimmed = _trim_trace_to_tokens(cyrillic, max_tokens=500)
+    assert "middle trimmed" in trimmed
+    assert estimate_tokens(trimmed) <= 500

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -148,7 +149,14 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
             i = j
             continue
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
+            if val[0] == '"':
+                try:
+                    decoded = json.loads(val)
+                    val = decoded if isinstance(decoded, str) else val[1:-1]
+                except json.JSONDecodeError:
+                    val = val[1:-1]
+            else:
+                val = val[1:-1]
         meta[key] = val
         i += 1
 

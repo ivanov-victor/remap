@@ -22,7 +22,13 @@ from remap.models import (
     RuleItem,
     SkillItem,
 )
-from remap.repo import estimate_tokens, normalize_ws, sha256_file
+from remap.repo import (
+    estimate_tokens,
+    is_valid_skill_name,
+    normalize_ws,
+    resolve_safe_skill_path,
+    sha256_file,
+)
 from remap.rules import compute_rules_hash, parse_agents_md, parse_skills
 from remap.store import StateStore
 
@@ -40,12 +46,18 @@ class _ReduceOutput(BaseModel):
 
 
 def _trim_trace_to_tokens(trace: str, max_tokens: int) -> str:
-    max_chars = max(200, max_tokens * 4)
-    if len(trace) <= max_chars:
+    marker = "\n... [middle trimmed for batch limit] ...\n"
+    max_bytes = max(200, max_tokens * 4)
+    raw = trace.encode("utf-8")
+    if len(raw) <= max_bytes:
         return trace
-    head_len = max_chars * 2 // 3
-    tail_len = max_chars - head_len - 40
-    return trace[:head_len].rstrip() + "\n... [middle trimmed for batch limit] ...\n" + trace[-max(50, tail_len) :].lstrip()
+    marker_bytes = len(marker.encode("utf-8"))
+    avail = max(80, max_bytes - marker_bytes)
+    head_bytes = avail * 2 // 3
+    tail_bytes = avail - head_bytes
+    head = raw[:head_bytes].decode("utf-8", errors="ignore").rstrip()
+    tail = raw[-tail_bytes:].decode("utf-8", errors="ignore").lstrip()
+    return f"{head}{marker}{tail}"
 
 
 def pack_batches(
@@ -66,10 +78,11 @@ def pack_batches(
                 batches.append(current)
                 current = []
                 current_tokens = 0
+            trimmed_trace = _trim_trace_to_tokens(s.trace_text, max_tokens)
             trimmed = s.model_copy(
                 update={
-                    "trace_text": _trim_trace_to_tokens(s.trace_text, max_tokens),
-                    "token_est": max_tokens,
+                    "trace_text": trimmed_trace,
+                    "token_est": min(max_tokens, estimate_tokens(trimmed_trace)),
                 }
             )
             batches.append([trimmed])
@@ -259,6 +272,7 @@ def apply_mechanical_gates(
     rejections: dict[str, int],
     min_evidence: int = 2,
     max_edits: int = 5,
+    repo_root: Path | None = None,
 ) -> list[ProposedEdit]:
     """Enforce non-negotiable evidence, uniqueness, harm/dead removal, and rejection gates."""
     accepted: list[ProposedEdit] = []
@@ -268,7 +282,7 @@ def apply_mechanical_gates(
         rid: data.get("harm", set()) for rid, data in l2_stats.items()
     }
 
-    for idx, edit in enumerate(raw_edits, start=1):
+    for edit in raw_edits:
         if len(accepted) >= max_edits:
             break
 
@@ -292,17 +306,15 @@ def apply_mechanical_gates(
         if edit.action == "remove_rule":
             if not edit.old_text or agents_md_text.count(edit.old_text) != 1:
                 continue
-            # Match to rule item to verify harm/dead eligibility
-            matched_rule = next(
-                (r for r in rules if edit.old_text in r.text or r.text in edit.old_text),
-                None,
-            )
+            norm_old = normalize_ws(edit.old_text)
+            matched_rules = [r for r in rules if normalize_ws(r.text) == norm_old]
+            if len(matched_rules) != 1:
+                continue
+            matched_rule = matched_rules[0]
             if edit.remove_reason == "dead_30":
-                if matched_rule is None or matched_rule.rule_id not in dead_set:
+                if matched_rule.rule_id not in dead_set:
                     continue
             elif edit.remove_reason == "harm":
-                if matched_rule is None:
-                    continue
                 harm_sids = harm_sessions_by_rule.get(matched_rule.rule_id, set())
                 if len(harm_sids) < min_evidence:
                     continue
@@ -311,6 +323,7 @@ def apply_mechanical_gates(
             else:
                 # Non-compliance or missing reason never justifies deletion
                 continue
+            edit.target_file = "AGENTS.md"
 
         elif edit.action == "rewrite_rule":
             if not edit.old_text or not edit.new_text:
@@ -319,27 +332,69 @@ def apply_mechanical_gates(
                 continue
             if len(distinct_sessions) < min_evidence:
                 continue
+            edit.target_file = "AGENTS.md"
 
         elif edit.action == "add_rule":
             if not edit.new_text or not edit.new_text.strip():
                 continue
             if len(distinct_sessions) < min_evidence:
                 continue
+            edit.target_file = "AGENTS.md"
 
         elif edit.action == "create_skill":
             if not edit.skill_name or not edit.skill_description or not edit.skill_body:
                 continue
+            if not is_valid_skill_name(edit.skill_name):
+                continue
             if len(distinct_sessions) < min_evidence:
                 continue
-            edit.target_file = f".agents/skills/{edit.skill_name}/SKILL.md"
+            clean_name = edit.skill_name.strip()
+            if repo_root is not None:
+                try:
+                    resolve_safe_skill_path(repo_root, skill_name=clean_name)
+                except ValueError:
+                    continue
+            edit.skill_name = clean_name
+            edit.target_file = f".agents/skills/{clean_name}/SKILL.md"
+            edit.old_text = None
 
         elif edit.action == "update_skill_desc":
-            if not edit.skill_name or not edit.skill_description:
+            if not edit.skill_description:
                 continue
             if len(distinct_sessions) < min_evidence:
                 continue
-            if not edit.target_file.endswith("SKILL.md"):
-                edit.target_file = f".agents/skills/{edit.skill_name}/SKILL.md"
+            raw_target = (edit.target_file or "").strip()
+            name: str | None = None
+            if raw_target:
+                if "\\" in raw_target:
+                    continue
+                rel = Path(raw_target)
+                if (
+                    rel.is_absolute()
+                    or ".." in rel.parts
+                    or len(rel.parts) != 4
+                    or rel.parts[0] != ".agents"
+                    or rel.parts[1] != "skills"
+                    or rel.parts[3] != "SKILL.md"
+                    or not is_valid_skill_name(rel.parts[2])
+                ):
+                    continue
+                name = rel.parts[2]
+                if edit.skill_name and edit.skill_name.strip() != name:
+                    continue
+            elif is_valid_skill_name(edit.skill_name):
+                name = edit.skill_name.strip()
+            else:
+                continue
+
+            normalized_target = f".agents/skills/{name}/SKILL.md"
+            if repo_root is not None:
+                try:
+                    resolve_safe_skill_path(repo_root, target_file=normalized_target)
+                except ValueError:
+                    continue
+            edit.skill_name = name
+            edit.target_file = normalized_target
 
         # 3. Remembered rejections gate
         fp = make_edit_fingerprint(edit)
@@ -348,7 +403,7 @@ def apply_mechanical_gates(
         if prev_cnt is not None and ev_count <= prev_cnt:
             continue
 
-        edit.id = edit.id or f"e{idx}"
+        edit.id = f"e{len(accepted) + 1}"
         edit.evidence = verified_ev
         edit.fingerprint = fp
         edit.token_delta = _compute_token_delta(edit)
@@ -411,7 +466,8 @@ def run_l2_audit(
         return 0
 
     rules_overhead = sum(r.token_est for r in rules) + sum(s.desc_tokens for s in skills) + 600
-    eff_max_tokens = max(6000, max_batch_tokens - rules_overhead)
+    min_floor = min(max_batch_tokens, 1000)
+    eff_max_tokens = min(max_batch_tokens, max(min_floor, max_batch_tokens - rules_overhead))
     valid_rule_ids = {r.rule_id for r in rules}
     valid_skill_names = {s.name for s in skills}
 
@@ -458,9 +514,16 @@ def run_full_analysis(
     store.upsert_sessions(sessions)
 
     agents_md_path = resolved_root / "AGENTS.md"
-    agents_md_text = agents_md_path.read_text(encoding="utf-8", errors="replace") if agents_md_path.is_file() else ""
+    if agents_md_path.is_file():
+        agents_raw = agents_md_path.read_bytes()
+        base_sha256 = hashlib.sha256(agents_raw).hexdigest()
+        agents_md_text = agents_raw.decode("utf-8", errors="replace")
+    else:
+        base_sha256 = ""
+        agents_md_text = ""
     rules = parse_agents_md(agents_md_path)
     skills = parse_skills(resolved_root)
+    skill_hashes = {s.path: sha256_file(resolved_root / s.path) for s in skills}
     l0 = run_l0_hygiene(resolved_root, sessions, budget_tokens=budget_tokens)
 
     # Pass 1A: L1 Gap Mining (independent cache)
@@ -522,13 +585,13 @@ def run_full_analysis(
         rejections=rejections,
         min_evidence=min_evidence,
         max_edits=max_edits,
+        repo_root=resolved_root,
     )
 
-    skill_hashes = {s.path: sha256_file(resolved_root / s.path) for s in skills}
     proposal = Proposal(
         repo_root=repo_str,
         created_at=time.time(),
-        base_sha256=sha256_file(agents_md_path),
+        base_sha256=base_sha256,
         skill_hashes=skill_hashes,
         l0=l0,
         edits=gated_edits,

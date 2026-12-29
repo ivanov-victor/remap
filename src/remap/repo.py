@@ -111,3 +111,55 @@ def repo_slug(repo_root: Path) -> str:
 
 def normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def is_valid_skill_name(name: str | None) -> bool:
+    if not isinstance(name, str):
+        return False
+    return SKILL_NAME_RE.fullmatch(name.strip()) is not None
+
+
+def resolve_safe_skill_path(
+    repo_root: Path,
+    *,
+    skill_name: str | None = None,
+    target_file: str | None = None,
+) -> Path:
+    """Resolve .agents/skills/<name>/SKILL.md strictly within repo_root with no symlinks."""
+    root = repo_root.resolve()
+    if target_file is not None:
+        raw = target_file.strip()
+        if not raw or "\\" in raw:
+            raise ValueError(f"Invalid skill target path: {target_file!r}")
+        rel = Path(raw)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"Unsafe skill target path: {target_file!r}")
+        if len(rel.parts) != 4 or rel.parts[0] != ".agents" or rel.parts[1] != "skills" or rel.parts[3] != "SKILL.md":
+            raise ValueError(f"Skill target path must match .agents/skills/<name>/SKILL.md: {target_file!r}")
+        name = rel.parts[2]
+        if not is_valid_skill_name(name):
+            raise ValueError(f"Invalid skill name in path: {name!r}")
+    elif skill_name is not None:
+        if not is_valid_skill_name(skill_name):
+            raise ValueError(f"Invalid skill name: {skill_name!r}")
+        name = skill_name.strip()
+    else:
+        raise ValueError("skill_name or target_file is required")
+
+    for step in (
+        root / ".agents",
+        root / ".agents" / "skills",
+        root / ".agents" / "skills" / name,
+        root / ".agents" / "skills" / name / "SKILL.md",
+    ):
+        if step.is_symlink():
+            raise ValueError(f"Symlink not allowed in skill path: {step}")
+
+    skills_root = (root / ".agents" / "skills").resolve()
+    candidate = root / ".agents" / "skills" / name / "SKILL.md"
+    if not candidate.resolve().is_relative_to(skills_root):
+        raise ValueError(f"Skill path escapes skills directory: {candidate}")
+    return candidate

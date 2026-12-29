@@ -14,6 +14,7 @@ from remap.models import (
     ReviewDecision,
 )
 from remap.repo import sha256_file
+from remap.rules import parse_skills
 from remap.spotter_ui import parse_spotter_poll_output, render_review_html
 from remap.store import StateStore
 
@@ -162,4 +163,228 @@ def test_apply_decisions_preflight_blocks_stale_file(tmp_path: Path) -> None:
     with pytest.raises(StaleFileError):
         apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
     assert "Modified externally!" in agents.read_text(encoding="utf-8")
+    store.close()
+
+
+def test_apply_decisions_blocks_traversal_and_symlinks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    store = StateStore(tmp_path / "state.db")
+
+    for bad_edit in (
+        ProposedEdit(
+            id="e1",
+            action="create_skill",
+            target_file=".agents/skills/../../evil/SKILL.md",
+            title="Bad name",
+            rationale="Attack",
+            skill_name="../../evil",
+            skill_description="Bad",
+            skill_body="Bad",
+        ),
+        ProposedEdit(
+            id="e1",
+            action="update_skill_desc",
+            target_file="/etc/passwd",
+            title="Absolute path",
+            rationale="Attack",
+            skill_name="valid",
+            skill_description="Bad",
+        ),
+    ):
+        proposal = _make_proposal(repo).model_copy(update={"edits": [bad_edit]})
+        with pytest.raises(StaleFileError):
+            apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+
+    # Symlinked .agents/skills directory
+    (repo / ".agents").mkdir()
+    (repo / ".agents" / "skills").symlink_to(outside)
+    sym_edit = ProposedEdit(
+        id="e1",
+        action="create_skill",
+        target_file=".agents/skills/safe-name/SKILL.md",
+        title="Symlink attack",
+        rationale="Attack",
+        skill_name="safe-name",
+        skill_description="Bad",
+        skill_body="Bad",
+    )
+    proposal = _make_proposal(repo).model_copy(update={"edits": [sym_edit]})
+    with pytest.raises(StaleFileError):
+        apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    assert not (outside / "safe-name").exists()
+    store.close()
+
+
+def test_create_skill_does_not_delete_agents_md_text(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    agents = repo / "AGENTS.md"
+    agents.write_text("# AGENTS.md\n\n## Rules\n- Keep this rule.\n", encoding="utf-8")
+    store = StateStore(tmp_path / "state.db")
+
+    edit = ProposedEdit(
+        id="e1",
+        action="create_skill",
+        target_file=".agents/skills/db-tools/SKILL.md",
+        title="DB tools",
+        rationale="Move",
+        skill_name="db-tools",
+        skill_description="Use for DB work.",
+        skill_body="Step 1.",
+        old_text="- Keep this rule.",
+        fingerprint="fp-cs",
+    )
+    proposal = _make_proposal(repo).model_copy(update={"edits": [edit]})
+    apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    assert "- Keep this rule." in agents.read_text(encoding="utf-8")
+    assert (repo / ".agents" / "skills" / "db-tools" / "SKILL.md").is_file()
+    store.close()
+
+
+def test_apply_decisions_rejects_duplicate_edit_ids(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = StateStore(tmp_path / "state.db")
+    base = _make_proposal(repo)
+    dup = base.edits[0].model_copy(update={"new_text": "Second rule."})
+    proposal = base.model_copy(update={"edits": [base.edits[0], dup]})
+    with pytest.raises(StaleFileError, match="Duplicate edit id"):
+        apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    store.close()
+
+
+def test_update_skill_description_replaces_multiline_and_escapes_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    repo = tmp_path / "repo"
+    skill_dir = repo / ".agents" / "skills" / "tests"
+    skill_dir.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(
+        "---\n"
+        "name: tests\n"
+        "description: |\n"
+        "  Old first line\n"
+        "  Old second line\n"
+        "---\n\n"
+        "Body stays intact.\n",
+        encoding="utf-8",
+    )
+    store = StateStore(tmp_path / "state.db")
+    new_desc = 'Tests: use "uv run pytest" # always'
+    edit = ProposedEdit(
+        id="e1",
+        action="update_skill_desc",
+        target_file=".agents/skills/tests/SKILL.md",
+        title="Update desc",
+        rationale="Clearer",
+        skill_name="tests",
+        skill_description=new_desc,
+        fingerprint="fp-u1",
+    )
+    rel = ".agents/skills/tests/SKILL.md"
+    proposal = _make_proposal(repo).model_copy(
+        update={"edits": [edit], "skill_hashes": {rel: sha256_file(skill_md)}}
+    )
+    apply_decisions(proposal, [ReviewDecision(edit_id="e1", decision="accept")], store)
+    updated = skill_md.read_text(encoding="utf-8")
+    assert "Old first line" not in updated
+    assert "Old second line" not in updated
+    assert "Body stays intact." in updated
+    skills = parse_skills(repo)
+    assert len(skills) == 1
+    assert skills[0].description == new_desc
+    store.close()
+
+
+def test_skill_writes_compose_and_reject_conflicts(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = StateStore(tmp_path / "state.db")
+
+    create_a = ProposedEdit(
+        id="e1",
+        action="create_skill",
+        target_file=".agents/skills/demo/SKILL.md",
+        title="Create demo",
+        rationale="One",
+        skill_name="demo",
+        skill_description="Initial desc",
+        skill_body="Demo body.",
+        fingerprint="fp-c1",
+    )
+    update_desc = ProposedEdit(
+        id="e2",
+        action="update_skill_desc",
+        target_file=".agents/skills/demo/SKILL.md",
+        title="Refine demo desc",
+        rationale="Two",
+        skill_name="demo",
+        skill_description="Refined: desc",
+        fingerprint="fp-u2",
+    )
+    proposal = _make_proposal(repo).model_copy(update={"edits": [create_a, update_desc]})
+    res = apply_decisions(
+        proposal,
+        [ReviewDecision(edit_id="e1", decision="accept"), ReviewDecision(edit_id="e2", decision="accept")],
+        store,
+    )
+    assert res.applied_ids == ["e1", "e2"]
+    skills = parse_skills(repo)
+    assert len(skills) == 1
+    assert skills[0].description == "Refined: desc"
+
+    # Two create_skill targeting same path -> StaleFileError
+    create_b = create_a.model_copy(update={"id": "e2", "skill_body": "Other body"})
+    p_dup_create = _make_proposal(repo).model_copy(update={"edits": [create_a, create_b]})
+    with pytest.raises(StaleFileError):
+        apply_decisions(
+            p_dup_create,
+            [ReviewDecision(edit_id="e1", decision="accept"), ReviewDecision(edit_id="e2", decision="accept")],
+            store,
+        )
+
+    # Two update_skill_desc targeting same existing file -> StaleFileError
+    upd2 = update_desc.model_copy(update={"id": "e3", "skill_description": "Another desc"})
+    p_dup_upd = _make_proposal(repo).model_copy(update={"edits": [update_desc, upd2]})
+    with pytest.raises(StaleFileError):
+        apply_decisions(
+            p_dup_upd,
+            [ReviewDecision(edit_id="e2", decision="accept"), ReviewDecision(edit_id="e3", decision="accept")],
+            store,
+        )
+    store.close()
+
+
+def test_dry_run_simulates_conflicts_and_lists_planned_files(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store = StateStore(tmp_path / "state.db")
+    proposal = _make_proposal(repo)
+    store.save_proposal(proposal)
+
+    decisions = [
+        ReviewDecision(edit_id="e1", decision="accept"),
+        ReviewDecision(edit_id="e2", decision="accept"),
+        ReviewDecision(edit_id="e3", decision="reject"),
+    ]
+    res = apply_decisions(proposal, decisions, store, dry_run=True)
+    assert res.dry_run is True
+    assert "AGENTS.md" in res.created_files
+    assert ".agents/skills/db-migrate/SKILL.md" in res.created_files
+    assert not (repo / "AGENTS.md").exists()
+    assert not (repo / ".agents").exists()
+    assert store.get_rejections(str(repo.resolve())) == {}
+    assert store.get_latest_proposal(str(repo.resolve())) is not None
+
+    # Create conflicting skill file -> dry_run must catch it!
+    existing = repo / ".agents" / "skills" / "db-migrate" / "SKILL.md"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("existing", encoding="utf-8")
+    with pytest.raises(StaleFileError, match="already exists"):
+        apply_decisions(proposal, decisions, store, dry_run=True)
     store.close()

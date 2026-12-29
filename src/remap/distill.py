@@ -28,6 +28,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 _HIGH_ENTROPY_KV = re.compile(
     r"""(?i)\b([a-z0-9_]+)\s*([=:])\s*['"]?([A-Za-z0-9+/=_-]{32,})['"]?"""
 )
+_UNCLOSED_PEM_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*")
 
 
 def _shannon_entropy(s: str) -> float:
@@ -44,6 +45,7 @@ def redact_secrets(text: str) -> str:
     if not text:
         return text
     out = _SECRET_PATTERNS[0].sub("[REDACTED_PRIVATE_KEY]", text)
+    out = _UNCLOSED_PEM_RE.sub("[REDACTED_PRIVATE_KEY]", out)
     for pat in _SECRET_PATTERNS[1:7]:
         out = pat.sub("[REDACTED]", out)
     out = _SECRET_PATTERNS[7].sub(r"\1 [REDACTED]", out)
@@ -85,17 +87,19 @@ def distill_session(session: DiscoveredSession) -> DistilledSession:
 
     for turn in session.turns:
         if turn.role == "user":
-            text = _truncate(turn.text, 1500)
+            text = _truncate(redact_secrets(turn.text), 1500)
             if text:
                 lines.append(f"USER: {text}")
                 turn_count += 1
         elif turn.role == "assistant":
-            text = _truncate(turn.text, 1200)
+            text = _truncate(redact_secrets(turn.text), 1200)
             if text:
                 lines.append(f"ASSISTANT: {text}")
                 turn_count += 1
         elif turn.role == "tool":
-            line, err = _collapse_tool_line(turn.tool_name, turn.tool_input, turn.text, turn.tool_ok)
+            safe_input = redact_secrets(turn.tool_input) if turn.tool_input is not None else None
+            safe_text = redact_secrets(turn.text)
+            line, err = _collapse_tool_line(turn.tool_name, safe_input, safe_text, turn.tool_ok)
             lines.append(line)
             if err:
                 tool_errors.append(redact_secrets(err))

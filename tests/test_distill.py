@@ -52,3 +52,30 @@ def test_verify_quote_strict_vs_paraphrase() -> None:
     assert verify_quote("never run pytest directly, always use uv run pytest", trace)
     assert not verify_quote("please execute pytest via uv runner", trace)
     assert not verify_quote("short", trace)
+
+
+def test_redact_truncated_and_unclosed_pem_private_key() -> None:
+    pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n" * 40
+    full_pem = f"Here is the key:\n-----BEGIN RSA PRIVATE KEY-----\n{pem_body}-----END RSA PRIVATE KEY-----\nDone."
+    unclosed_pem = f"Log snippet:\n-----BEGIN PRIVATE KEY-----\n{pem_body[:300]}"
+    session = DiscoveredSession(
+        id="antigravity:pem",
+        harness="antigravity",
+        repo_root="/repo",
+        cwd="/repo",
+        path="/tmp/pem.jsonl",
+        mtime=1000.0,
+        match_tier=1,
+        turns=[
+            RawTurn(role="user", text=full_pem),
+            RawTurn(role="tool", tool_name="Bash", tool_input="cat id_rsa", tool_ok=False, text=unclosed_pem),
+        ],
+    )
+    d = distill_session(session)
+    assert "MIIEvQIBADAN" not in d.trace_text
+    assert "BEGIN RSA PRIVATE KEY" not in d.trace_text
+    assert "BEGIN PRIVATE KEY" not in d.trace_text
+    assert "[REDACTED_PRIVATE_KEY]" in d.trace_text
+    assert len(d.tool_errors) == 1
+    assert "MIIEvQIBADAN" not in d.tool_errors[0]
+    assert "[REDACTED_PRIVATE_KEY]" in d.tool_errors[0]
