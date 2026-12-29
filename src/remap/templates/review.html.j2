@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>remap review — {{ repo_name }}</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --ink: #141821;
+      --ink-muted: #475569;
+      --ink-soft: #64748b;
+      --border: #e2e8f0;
+      --indigo: #4f46e5;
+      --indigo-soft: #eef2ff;
+      --indigo-border: #c7d2fe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #dc2626;
+      --rose-soft: #fef2f2;
+      --rose-border: #fecaca;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.55;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    .header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px 28px;
+      margin-bottom: 18px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+      border-top: 4px solid var(--indigo);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      letter-spacing: -0.02em;
+    }
+    .sub {
+      color: var(--ink-soft);
+      font-size: 13.5px;
+      font-family: var(--mono);
+      margin-bottom: 16px;
+    }
+    .budget-bar-wrap {
+      margin: 12px 0 14px;
+    }
+    .budget-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .budget-track {
+      height: 12px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .budget-fill {
+      height: 100%;
+      background: {% if budget_pct > 95 %}#dc2626{% elif budget_pct > 75 %}#d97706{% else %}#059669{% endif %};
+      width: {{ [budget_pct, 100]|min }}%;
+      border-radius: 999px;
+    }
+    .stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--ink-muted);
+    }
+    .b-indigo { background: var(--indigo-soft); color: var(--indigo); border-color: var(--indigo-border); }
+    .b-emerald { background: var(--emerald-soft); color: #065f46; border-color: var(--emerald-border); }
+    .b-amber { background: var(--amber-soft); color: #92400e; border-color: var(--amber-border); }
+    .b-rose { background: var(--rose-soft); color: #991b1b; border-color: var(--rose-border); }
+
+    details.panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 20px;
+      margin-bottom: 18px;
+    }
+    details.panel summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14.5px;
+      list-style: none;
+    }
+    details.panel summary::-webkit-details-marker { display: none; }
+    .l0-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+      font-size: 13px;
+    }
+    .l0-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .l0-box h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .l0-box ul { margin: 0; padding-left: 16px; }
+    .l0-box li { margin-bottom: 4px; word-break: break-word; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 24px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .card-title {
+      font-size: 16.5px;
+      font-weight: 700;
+      margin: 4px 0 0;
+    }
+    .target-path {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      color: var(--ink-soft);
+    }
+    .diff-box {
+      border-radius: 10px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12.6px;
+      line-height: 1.5;
+      margin: 12px 0;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .diff-del {
+      display: block;
+      background: rgba(220, 38, 38, 0.22);
+      color: #fecaca;
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin-bottom: 4px;
+    }
+    .diff-add {
+      display: block;
+      background: rgba(5, 150, 105, 0.22);
+      color: #bbf7d0;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .rationale {
+      font-size: 13.8px;
+      color: var(--ink-muted);
+      margin: 8px 0 12px;
+    }
+    .evidence-list {
+      display: grid;
+      gap: 6px;
+      margin: 0 0 14px;
+    }
+    .ev-item {
+      background: var(--bg);
+      border-left: 3px solid var(--indigo-border);
+      border-radius: 0 8px 8px 0;
+      padding: 7px 11px;
+      font-size: 12.8px;
+      color: var(--ink-muted);
+    }
+    .ev-sid {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--indigo);
+      font-weight: 700;
+      margin-right: 6px;
+    }
+    .decisions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .decision-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.8px;
+      background: var(--surface);
+    }
+    .decision-card input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--indigo);
+      cursor: pointer;
+    }
+    .decision-card.accept:has(input:checked) {
+      border-color: var(--emerald);
+      background: var(--emerald-soft);
+      color: #065f46;
+    }
+    .decision-card.reject:has(input:checked) {
+      border-color: var(--rose);
+      background: var(--rose-soft);
+      color: #991b1b;
+    }
+    .empty {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      padding: 28px;
+      text-align: center;
+      color: var(--ink-muted);
+    }
+    .gap-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 14px;
+      font-size: 12.8px;
+      text-align: left;
+    }
+    .gap-table th, .gap-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .footer {
+      text-align: center;
+      font-size: 12px;
+      color: var(--ink-soft);
+      margin-top: 24px;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <h1>remap review — {{ repo_name }}</h1>
+      <div class="sub">{{ proposal.repo_root }}</div>
+      <div class="budget-bar-wrap">
+        <div class="budget-label">
+          <span>Always-loaded память (AGENTS.md + skill descriptions)</span>
+          <span>{{ proposal.l0.always_loaded_tokens }} / {{ proposal.l0.budget_tokens }} tok ({{ budget_pct }}%)</span>
+        </div>
+        <div class="budget-track"><div class="budget-fill"></div></div>
+      </div>
+      <div class="stats">
+        <span class="badge b-indigo">Сессий: {{ proposal.stats.get("sessions", proposal.l0.total_sessions) }}</span>
+        <span class="badge">L1 gap'ов: {{ proposal.stats.get("l1_gaps", 0) }}</span>
+        <span class="badge">L2 находок: {{ proposal.stats.get("l2_findings", 0) }}</span>
+        <span class="badge {% if proposal.dead_rule_ids %}b-amber{% endif %}">Dead 30+: {{ proposal.dead_rule_ids|length }}</span>
+        <span class="badge b-emerald">Предложений: {{ proposal.edits|length }}</span>
+        {% if not proposal.l0.agents_md_exists %}
+        <span class="badge b-amber">Cold start (AGENTS.md ещё не создан)</span>
+        {% endif %}
+      </div>
+    </header>
+
+    <details class="panel" {% if proposal.l0.broken_paths or proposal.l0.duplicate_rules or not proposal.edits %}open{% endif %}>
+      <summary>&#9662; L0 Гигиена и диагностика (0 LLM-токенов)</summary>
+      <div class="l0-grid">
+        <div class="l0-box">
+          <h3>Битые пути ({{ proposal.l0.broken_paths|length }})</h3>
+          {% if proposal.l0.broken_paths %}
+            <ul>{% for p in proposal.l0.broken_paths %}<li><code>{{ p }}</code></li>{% endfor %}</ul>
+          {% else %}
+            <span style="color: var(--emerald);">Битых ссылок не найдено.</span>
+          {% endif %}
+        </div>
+        <div class="l0-box">
+          <h3>Возможные дубли ({{ proposal.l0.duplicate_rules|length }})</h3>
+          {% if proposal.l0.duplicate_rules %}
+            <ul>{% for a, b in proposal.l0.duplicate_rules %}<li>{{ a }} &harr; {{ b }}</li>{% endfor %}</ul>
+          {% else %}
+            <span style="color: var(--emerald);">Дублей не найдено.</span>
+          {% endif %}
+        </div>
+        <div class="l0-box">
+          <h3>Топ ошибок инструментов</h3>
+          {% if proposal.l0.top_tool_errors %}
+            <ul>{% for err, cnt in proposal.l0.top_tool_errors %}<li><strong>{{ cnt }}&times;</strong> {{ err }}</li>{% endfor %}</ul>
+          {% else %}
+            <span style="color: var(--ink-soft);">Ошибок не зафиксировано.</span>
+          {% endif %}
+        </div>
+      </div>
+    </details>
+
+    {% if proposal.edits %}
+      {% for edit in proposal.edits %}
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+              {% if edit.action == "add_rule" %}
+                <span class="badge b-emerald">ADD</span>
+              {% elif edit.action == "rewrite_rule" %}
+                <span class="badge b-indigo">REWRITE</span>
+              {% elif edit.action == "remove_rule" %}
+                <span class="badge b-rose">REMOVE [{{ edit.remove_reason }}]</span>
+              {% elif edit.action == "create_skill" %}
+                <span class="badge b-amber">CREATE SKILL</span>
+              {% elif edit.action == "update_skill_desc" %}
+                <span class="badge b-indigo">UPDATE SKILL DESC</span>
+              {% endif %}
+              <span class="target-path">{{ edit.target_file }}</span>
+            </div>
+            <h2 class="card-title">{{ edit.id }}: {{ edit.title }}</h2>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <span class="badge">{{ edit.evidence|map(attribute="session_id")|unique|list|length }} сессий</span>
+            <span class="badge {% if edit.token_delta > 0 %}b-amber{% else %}b-emerald{% endif %}">
+              {% if edit.token_delta > 0 %}+{% endif %}{{ edit.token_delta }} tok
+            </span>
+          </div>
+        </div>
+
+        <p class="rationale">{{ edit.rationale }}</p>
+
+        <div class="diff-box">{% if edit.old_text %}<span class="diff-del">- {{ edit.old_text }}</span>{% endif %}{% if edit.action == "create_skill" %}<span class="diff-add">+ ---
++ name: {{ edit.skill_name }}
++ description: {{ edit.skill_description }}
++ ---
++ {{ edit.skill_body }}</span>{% elif edit.action == "update_skill_desc" %}<span class="diff-add">+ description: {{ edit.skill_description }}</span>{% elif edit.new_text %}<span class="diff-add">+ {{ edit.new_text }}</span>{% endif %}</div>
+
+        {% if edit.evidence %}
+        <div class="evidence-list">
+          {% for ev in edit.evidence %}
+          <div class="ev-item">
+            <span class="ev-sid">{{ ev.session_id }}</span>
+            <span>&laquo;{{ ev.quote }}&raquo;</span>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        <div class="decisions">
+          <label class="decision-card accept">
+            <input type="radio" name="edit_{{ edit.id }}" value="accept"
+                   data-spotter-choice
+                   data-spotter-question="Правка {{ edit.id }} ({{ edit.action }}): {{ edit.title }}"
+                   checked>
+            <span>&#10004; Accept (применить)</span>
+          </label>
+          <label class="decision-card reject">
+            <input type="radio" name="edit_{{ edit.id }}" value="reject"
+                   data-spotter-choice
+                   data-spotter-question="Правка {{ edit.id }} ({{ edit.action }}): {{ edit.title }}">
+            <span>&#10008; Reject (запомнить отказ)</span>
+          </label>
+        </div>
+      </article>
+      {% endfor %}
+    {% else %}
+      <section class="empty">
+        <h2 style="margin: 0 0 8px; color: var(--ink);">Нет правок, прошедших механические гейты</h2>
+        <p style="margin: 0;">Для изменения <code>AGENTS.md</code> нужно минимум 2 независимые сессии с дословными цитатами (или правило 30+ сессий без срабатываний). Ниже — неподтверждённые наблюдения для справки:</p>
+        {% if proposal.uncorroborated_gaps %}
+        <table class="gap-table">
+          <thead><tr><th>Сессия</th><th>Категория</th><th>Наблюдение</th><th>Цитата</th></tr></thead>
+          <tbody>
+            {% for g in proposal.uncorroborated_gaps %}
+            <tr>
+              <td><code>{{ g.session_id }}</code></td>
+              <td>{{ g.category }}</td>
+              <td>{{ g.summary }}</td>
+              <td>&laquo;{{ g.quote }}&raquo;</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    <footer class="footer">
+      Сгенерировано <strong>remap</strong> (без JS и внешних ресурсов) для ревью в <strong>Spotter</strong>.
+    </footer>
+  </main>
+</body>
+</html>

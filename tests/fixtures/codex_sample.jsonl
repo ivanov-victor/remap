@@ -1,0 +1,9 @@
+{"type":"session_meta","payload":{"id":"x-sess-1","cwd":"/tmp/deleted-old-checkout","originator":"codex_cli_rs","git":{"repository_url":"git@github.com:org/fake-repo.git"}}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check formatting with ruff"}]}}
+{"type":"response_item","payload":{"type":"function_call","call_id":"call_1","name":"shell","arguments":"ruff check ."}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"exit code: 127\ncommand not found: ruff"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ruff is missing on PATH."}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Use uv run ruff check src instead of global ruff"}]}}
+{"type":"response_item","payload":{"type":"function_call","call_id":"call_2","name":"shell","arguments":"uv run ruff check src"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_2","output":"exit code: 0\nAll checks passed!"}}
+{broken codex json
